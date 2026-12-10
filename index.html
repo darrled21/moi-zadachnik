@@ -11,7 +11,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root {
-  --bg1: #fdf2fb; --bg2: #f3edff;
+  --bg1: #f8f6fc; --bg2: #f2effa;
   --card: #ffffff; --ink: #4a1d5e; --muted: #8e6fa3; --line: #ecdcf5;
   --pink: #ec4899; --fuchsia: #c026d3; --violet: #7c3aed; --lilac: #ede4ff; --rose: #fde4f2;
   --red: #e11d48; --green: #16a34a;
@@ -22,7 +22,7 @@
 html, body { margin: 0; }
 body {
   font-family: 'Nunito', system-ui, -apple-system, sans-serif; color: var(--ink); font-size: 15px;
-  background: linear-gradient(160deg, var(--bg1) 0%, var(--bg2) 55%, #fbeefe 100%) fixed; min-height: 100vh;
+  background: linear-gradient(160deg, var(--bg1) 0%, var(--bg2) 55%, #f6f3fb 100%) fixed; min-height: 100vh;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -69,7 +69,7 @@ header.top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; mar
 
 .board { display: grid; grid-template-columns: repeat(5, minmax(215px, 1fr)); gap: 10px; padding: 0 12px 14px; overflow-x: auto;
   scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
-.col { background: linear-gradient(180deg, #fbf5ff, #fdf2fb); border-radius: 14px; padding: 8px; display: flex; flex-direction: column; min-height: 120px; scroll-snap-align: start; }
+.col { background: linear-gradient(180deg, #f9f7fd, #f5f2fb); border-radius: 14px; padding: 8px; display: flex; flex-direction: column; min-height: 120px; scroll-snap-align: start; }
 .col[data-stage="done"] { background: linear-gradient(180deg, #f0fdf4, #fbf5ff); }
 .col[data-stage="fail"] { background: linear-gradient(180deg, #fff1f4, #fbf5ff); }
 .colhead { display: flex; justify-content: space-between; align-items: center; font-weight: 800; font-size: 13.5px; padding: 4px 4px 8px; }
@@ -371,6 +371,7 @@ function render() {
         <div class="today">Сегодня ${DAYS[dow(d)]}, ${nice(d)}</div>
         <div class="spacer"></div>
         <div class="status" id="status"></div>
+        <button class="ghostbtn" data-act="paste" title="Вставить список задач, который подготовил Claude">📥 Вставить задачи</button>
         <button class="ghostbtn" id="logout">Выйти</button>
       </header>
       <nav class="tabs">
@@ -687,6 +688,47 @@ function deptModal(oldName) {
   });
 }
 
+/** Вставка готового списка задач (Claude кладёт его в буфер обмена). Повторы (то же название у того же человека) пропускаются. */
+function pasteModal() {
+  modal(`<h2>📥 Вставить задачи</h2>
+    <div class="info">Вставьте сюда список, который подготовил Claude (Cmd+V), и нажмите «Добавить».</div>
+    <div class="field"><textarea id="p-text" style="min-height:160px" placeholder="Сюда — Cmd+V"></textarea></div>
+    <div class="info" id="p-info"></div><div class="err" id="p-err"></div>
+    <div class="mbtns"><button class="btn soft" id="p-cancel">Отмена</button><button class="btn" id="p-ok">Добавить 💜</button></div>`,
+  () => {
+    const parse = () => {
+      let list; try { list = JSON.parse($('#p-text').value.trim()); } catch (e) { return 'Не получилось прочитать список. Скопируйте его у Claude ещё раз.'; }
+      if (list && !Array.isArray(list)) list = list.tasks || list['задачи'];
+      if (!Array.isArray(list) || !list.length) return 'В списке нет задач.';
+      const st = S.data.stages.map(x => x[0]), im = S.data.importance.map(x => x[0]), ok = v => !v || /^\d{4}-\d{2}-\d{2}$/.test(v);
+      const bad = list.find(t => !t || !String(t.title || '').trim() || !String(t.person || '').trim() || (t.stage && st.indexOf(t.stage) === -1)
+        || (t.importance && im.indexOf(t.importance) === -1) || !ok(t.deadline) || !ok(t.ready) || (t.stage === 'dated' && !t.deadline));
+      if (bad) return 'Ошибка в задаче: «' + String((bad && bad.title) || '?') + '». Попросите Claude проверить список.';
+      const fresh = list.filter(t => !S.data.tasks.some(x => x.person === String(t.person).trim() && x.title.trim() === String(t.title).trim()));
+      return { fresh: fresh, skip: list.length - fresh.length };
+    };
+    $('#p-text').oninput = () => {
+      const r = parse();
+      $('#p-err').textContent = typeof r === 'string' && $('#p-text').value.trim() ? r : '';
+      $('#p-info').textContent = typeof r === 'string' ? '' : 'Новых задач: ' + r.fresh.length + (r.skip ? ' · уже есть, пропущу: ' + r.skip : '');
+    };
+    $('#p-cancel').onclick = closeModal;
+    $('#p-ok').onclick = () => {
+      const r = parse();
+      if (typeof r === 'string') { $('#p-err').textContent = r; return; }
+      closeModal();
+      r.fresh.forEach(t => {
+        const n = blankTask(String(t.person).trim(), t.stage || 'idea');
+        Object.assign(n, { title: String(t.title).trim(), importance: t.importance || 'star', deadline: t.deadline || '', ready: t.ready || '', note: String(t.note || '').trim() });
+        if (!S.data.people.some(p => p.name === n.person)) S.data.people.push({ name: n.person, color: '#c4b5fd', emoji: '❔', active: false });
+        n.pos = String(1 + S.data.tasks.filter(x => x.person === n.person && x.stage === n.stage).reduce((m, x) => Math.max(m, Number(x.pos) || 0), 0));
+        saveTask(n, true);
+      });
+      toast(r.fresh.length ? 'Добавлено задач: ' + r.fresh.length + ' ✨' : 'Все эти задачи уже есть 💜');
+    };
+  });
+}
+
 // ===================== Нажатия =====================
 let suppressClick = false;
 document.addEventListener('click', e => {
@@ -712,6 +754,7 @@ document.addEventListener('click', e => {
   if (a === 'newTask') { const first = S.data.people.find(p => S.open[p.name]) || S.data.people[0]; return taskModal(blankTask(first.name, 'idea'), true); }
   if (a === 'newIdea') return ideaModal({ id: uid('i'), text: '', dept: (S.data.idepts[0] || {}).name, author: 'Дарья', date: today(), note: '', archived: '' }, true);
   if (a === 'newDept') return deptModal('');
+  if (a === 'paste') return pasteModal();
 }, true);
 document.addEventListener('change', e => {
   const f = e.target.dataset.f;
